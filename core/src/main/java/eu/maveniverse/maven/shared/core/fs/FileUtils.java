@@ -14,6 +14,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -371,16 +372,24 @@ public final class FileUtils {
 
     /**
      * Copies directory recursively. Symbolic links are followed: the target will contain copies of files and
-     * directories they point at. If {@code to} is below {@code from}, it is not copied into itself.
+     * directories they point at. If {@code to} is below {@code from}, it is not copied into itself. A symbolic link
+     * that points at some directory below {@code to} is rejected with {@link FileSystemLoopException}.
      */
     public static void copyRecursively(Path from, Path to, Predicate<Path> predicate, boolean overwrite)
             throws IOException {
+        Path canonicalFrom = canonicalPath(from);
         Path canonicalTo = canonicalPath(to);
         Set<FileVisitOption> options = EnumSet.of(FileVisitOption.FOLLOW_LINKS);
         Files.walkFileTree(from, options, Integer.MAX_VALUE, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                if (predicate.test(dir) && !canonicalPath(dir).equals(canonicalTo)) {
+                Path canonicalDir = canonicalPath(dir);
+                if (predicate.test(dir) && !canonicalDir.equals(canonicalTo)) {
+                    // reading from what is being written may never end; except if source itself is below target
+                    if (canonicalDir.startsWith(canonicalTo)
+                            && !(canonicalFrom.startsWith(canonicalTo) && canonicalDir.startsWith(canonicalFrom))) {
+                        throw new FileSystemLoopException(dir.toString());
+                    }
                     Path target = to.resolve(from.relativize(dir).toString());
                     Files.createDirectories(target);
                     return FileVisitResult.CONTINUE;

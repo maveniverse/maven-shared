@@ -18,6 +18,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.IOException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystemLoopException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -128,6 +129,28 @@ public class FileUtilsTest {
         FileUtils.copyRecursively(basedir, dst, p -> true, false);
         assertArrayEquals(new byte[] {1}, Files.readAllBytes(dst.resolve("file")));
         assertFalse(Files.exists(dst.resolve("sub/dst")));
+    }
+
+    @Test
+    void copyRecursivelyRejectsSymlinkIntoTarget(@TempDir Path basedir) throws IOException {
+        Path src = basedir.resolve("src");
+        Path dst = basedir.resolve("dst");
+        Files.createDirectories(src.resolve("sub"));
+        Files.createDirectories(dst.resolve("sub"));
+        symlink(src.resolve("sub/link"), dst.resolve("sub"));
+
+        assertThrows(FileSystemLoopException.class, () -> FileUtils.copyRecursively(src, dst, p -> true, true));
+        assertFalse(Files.exists(dst.resolve("sub/link")));
+    }
+
+    @Test
+    void copyRecursivelyIntoParentDirectory(@TempDir Path basedir) throws IOException {
+        Path src = basedir.resolve("src");
+        Files.createDirectories(src.resolve("sub"));
+        Files.write(src.resolve("sub/file"), new byte[] {1});
+
+        FileUtils.copyRecursively(src, basedir, p -> true, false);
+        assertArrayEquals(new byte[] {1}, Files.readAllBytes(basedir.resolve("sub/file")));
     }
 
     @Test

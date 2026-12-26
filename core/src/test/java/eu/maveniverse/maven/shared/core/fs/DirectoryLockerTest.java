@@ -152,6 +152,26 @@ public class DirectoryLockerTest {
         assertThrows(IOException.class, () -> locker.unlockDirectory(directory));
     }
 
+    @Test
+    void unlockAfterSymlinkIsRemovedOrRetargeted(@TempDir Path basedir) throws Exception {
+        DirectoryLocker locker = DirectoryLocker.INSTANCE;
+        Path directory = Files.createDirectory(basedir.resolve("directory"));
+        Path other = Files.createDirectory(basedir.resolve("other"));
+        Path link = symlink(basedir.resolve("link"), directory);
+
+        locker.lockDirectory(link, true);
+        Files.delete(link);
+        locker.unlockDirectory(link);
+        assertEquals(ACQUIRED, tryLockInOtherProcess(directory));
+
+        symlink(link, directory);
+        locker.lockDirectory(link, true);
+        Files.delete(link);
+        symlink(link, other);
+        locker.unlockDirectory(link);
+        assertEquals(ACQUIRED, tryLockInOtherProcess(directory));
+    }
+
     private static final int ACQUIRED = 10;
     private static final int LOCKED = 11;
 

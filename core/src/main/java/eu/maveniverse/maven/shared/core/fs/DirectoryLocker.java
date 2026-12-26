@@ -30,7 +30,9 @@ public final class DirectoryLocker {
 
     public synchronized void lockDirectory(Path directory, boolean exclusiveAccess) throws IOException {
         requireNonNull(directory, "directory");
-        directory = directory.toAbsolutePath().normalize();
+        // must be real path: same directory reached via other path (symlink) would open and close another channel,
+        // and on POSIX closing ANY channel of the file drops all the locks this JVM holds on it
+        directory = FileUtils.canonicalPath(directory);
 
         Path lockFile = directory.resolve(".lock");
         if (!Files.isRegularFile(lockFile)) {
@@ -74,7 +76,7 @@ public final class DirectoryLocker {
 
     public synchronized void unlockDirectory(Path directory) throws IOException {
         requireNonNull(directory, "directory");
-        directory = directory.toAbsolutePath().normalize();
+        directory = FileUtils.canonicalPath(directory);
         Integer refs = references.get(directory);
         if (refs == null) {
             throw new IOException("Directory was not locked: " + directory);

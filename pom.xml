@@ -19,7 +19,7 @@
 
   <groupId>eu.maveniverse.maven.shared</groupId>
   <artifactId>shared</artifactId>
-  <version>0.2.8</version>
+  <version>0.2.9-SNAPSHOT</version>
   <packaging>pom</packaging>
 
   <name>${project.groupId}:${project.artifactId}</name>
@@ -43,7 +43,7 @@
   <scm>
     <connection>scm:git:git@github.com:maveniverse/maven-shared.git</connection>
     <developerConnection>scm:git:git@github.com:maveniverse/maven-shared.git</developerConnection>
-    <tag>release-0.2.8</tag>
+    <tag>HEAD</tag>
     <url>https://github.com/maveniverse/maven-shared</url>
   </scm>
 
@@ -58,7 +58,7 @@
   </ciManagement>
 
   <properties>
-    <project.build.outputTimestamp>2026-12-26T23:06:50Z</project.build.outputTimestamp>
+    <project.build.outputTimestamp>2026-12-26T23:06:53Z</project.build.outputTimestamp>
 
     <!--
     Build time: Maven 3.9 and Java 21+

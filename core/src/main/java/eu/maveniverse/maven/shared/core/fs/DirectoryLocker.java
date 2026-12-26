@@ -25,12 +25,18 @@ public final class DirectoryLocker {
     private final HashMap<Path, FileChannel> fileChannels = new HashMap<>();
     private final HashMap<Path, FileLock> fileLocks = new HashMap<>();
     private final HashMap<Path, Integer> references = new HashMap<>();
+    // path as given by caller to real path at locking time: symlink may be gone or changed when unlocking
+    // ponytail: one real path per alias; re-locking a retargeted symlink forgets the previous one
+    private final HashMap<Path, Path> aliases = new HashMap<>();
 
     private DirectoryLocker() {}
 
     public synchronized void lockDirectory(Path directory, boolean exclusiveAccess) throws IOException {
         requireNonNull(directory, "directory");
-        directory = directory.toAbsolutePath().normalize();
+        Path alias = directory.toAbsolutePath();
+        // must be real path: same directory reached via other path (symlink) would open and close another channel,
+        // and on POSIX closing ANY channel of the file drops all the locks this JVM holds on it
+        directory = FileUtils.canonicalPath(directory);
 
         Path lockFile = directory.resolve(".lock");
         if (!Files.isRegularFile(lockFile)) {
@@ -70,11 +76,13 @@ public final class DirectoryLocker {
             fileLocks.put(directory, lock);
         }
         references.merge(directory, 1, Integer::sum);
+        aliases.put(alias, directory);
     }
 
     public synchronized void unlockDirectory(Path directory) throws IOException {
         requireNonNull(directory, "directory");
-        directory = directory.toAbsolutePath().normalize();
+        Path locked = aliases.get(directory.toAbsolutePath());
+        directory = locked != null ? locked : FileUtils.canonicalPath(directory);
         Integer refs = references.get(directory);
         if (refs == null) {
             throw new IOException("Directory was not locked: " + directory);
@@ -84,6 +92,7 @@ public final class DirectoryLocker {
             return;
         }
         references.remove(directory);
+        aliases.values().removeIf(directory::equals);
         try {
             fileLocks.remove(directory).close();
         } catch (IOException e) {

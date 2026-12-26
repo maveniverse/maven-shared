@@ -14,6 +14,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.file.FileSystemLoopException;
+import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,7 +23,11 @@ import java.nio.file.Paths;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.util.EnumSet;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -127,7 +133,8 @@ public final class FileUtils {
     }
 
     /**
-     * Returns "canonical" (real) path of passed in non-null path.
+     * Returns "canonical" (real) path of passed in non-null path. The path does not have to exist: in that case
+     * the existing part of it is made real, while the non-existing part is normalized.
      *
      * @param path The path to canonicalize, must not be null.
      * @return The canonicalized path.
@@ -143,7 +150,10 @@ public final class FileUtils {
             if (parent == null) {
                 return absolute;
             }
-            return canonicalPath(parent).resolve(absolute.getFileName());
+            Path resolved =
+                    canonicalPath(parent).resolve(absolute.getFileName()).normalize();
+            // if anything changed, it may exist now (ie. "nonexistent/../symlink")
+            return resolved.equals(absolute) ? resolved : canonicalPath(resolved);
         }
     }
 
@@ -273,7 +283,7 @@ public final class FileUtils {
             @Override
             public void close() throws IOException {
                 try {
-                    if (wantsMove.get()) {
+                    if (wantsMove.getAndSet(false)) {
                         if (IS_WINDOWS) {
                             winCopy(tempFile, file);
                         } else {
@@ -306,16 +316,20 @@ public final class FileUtils {
     }
 
     /**
-     * Performs a hard-linking of files (if on same volume), otherwise plain copies file contents. Does not check for
+     * Performs a hard-linking of files (if possible), otherwise plain copies file contents. Does not check for
      * any precondition (source must exist and be a regular file, destination does not exist but parents of it does),
      * it is caller job.
      */
     public static void copyOrLink(Path src, Path dst, boolean mayLink) throws IOException {
         if (mayLink && mayLink(src, dst)) {
-            link(src, dst);
-        } else {
-            copy(src, dst);
+            try {
+                link(src, dst);
+                return;
+            } catch (IOException | UnsupportedOperationException e) {
+                // mayLink is only a guess; fall back to copy, that fails as well if the problem is not the linking
+            }
         }
+        copy(src, dst);
     }
 
     /**
@@ -357,14 +371,25 @@ public final class FileUtils {
     }
 
     /**
-     * Copies directory recursively.
+     * Copies directory recursively. Symbolic links are followed: the target will contain copies of files and
+     * directories they point at. If {@code to} is below {@code from}, it is not copied into itself. A symbolic link
+     * that points at some directory below {@code to} is rejected with {@link FileSystemLoopException}.
      */
     public static void copyRecursively(Path from, Path to, Predicate<Path> predicate, boolean overwrite)
             throws IOException {
-        Files.walkFileTree(from, new SimpleFileVisitor<Path>() {
+        Path canonicalFrom = canonicalPath(from);
+        Path canonicalTo = canonicalPath(to);
+        Set<FileVisitOption> options = EnumSet.of(FileVisitOption.FOLLOW_LINKS);
+        Files.walkFileTree(from, options, Integer.MAX_VALUE, new SimpleFileVisitor<Path>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) throws IOException {
-                if (predicate.test(dir)) {
+                Path canonicalDir = canonicalPath(dir);
+                if (predicate.test(dir) && !canonicalDir.equals(canonicalTo)) {
+                    // reading from what is being written may never end; except if source itself is below target
+                    if (canonicalDir.startsWith(canonicalTo)
+                            && !(canonicalFrom.startsWith(canonicalTo) && canonicalDir.startsWith(canonicalFrom))) {
+                        throw new FileSystemLoopException(dir.toString());
+                    }
                     Path target = to.resolve(from.relativize(dir).toString());
                     Files.createDirectories(target);
                     return FileVisitResult.CONTINUE;
@@ -447,7 +472,8 @@ public final class FileUtils {
      * Utility method to write out file to disk in "atomic" manner, with optional backups (".bak") if needed. This
      * ensures that no other thread or process will be able to read not fully written files (except on Windows,
      * see {@link CollocatedTempFile#move()}). Finally, this method
-     * may create the needed parent directories, if the passed in target parents does not exist.
+     * may create the needed parent directories, if the passed in target parents does not exist. On POSIX file systems
+     * the permissions of overwritten target file are preserved.
      *
      * @param target   that is the target file (must be an existing or non-existing file, the path must have parent).
      * @param writer   the writer that will accept a {@link Path} to write content to.
@@ -462,10 +488,23 @@ public final class FileUtils {
 
         try (CollocatedTempFile tempFile = newCollocatedTempFile(target)) {
             writer.write(tempFile.getPath());
+            copyPosixPermissions(target, tempFile.getPath());
             if (doBackup && Files.isRegularFile(target)) {
                 Files.copy(target, parent.resolve(target.getFileName() + ".bak"), StandardCopyOption.REPLACE_EXISTING);
             }
             tempFile.move();
+        }
+    }
+
+    private static void copyPosixPermissions(Path from, Path to) throws IOException {
+        if (Files.isRegularFile(from)
+                && Files.isRegularFile(to)
+                && Files.getFileAttributeView(from, PosixFileAttributeView.class) != null) {
+            Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(from);
+            // set only if needed: some file systems (ie. FAT) refuse any change
+            if (!permissions.equals(Files.getPosixFilePermissions(to))) {
+                Files.setPosixFilePermissions(to, permissions);
+            }
         }
     }
 }
